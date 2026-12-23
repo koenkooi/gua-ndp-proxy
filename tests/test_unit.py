@@ -214,6 +214,12 @@ class Events(unittest.TestCase):
         self.assertTrue(g.relevant_events(
             b"Deleted fe80::2 dev usb0 lladdr 00:11:22:33:44:55 STALE\n", {"usb0"}))
 
+    def test_failed_lookup_ignored(self):
+        self.assertFalse(g.relevant_events(b"fe80::2 dev usb0 FAILED\n", {"usb0"}))
+        self.assertTrue(g.relevant_events(
+            b"fe80::2 dev usb0 FAILED\n"
+            b"fe80::3 dev usb0 lladdr 00:11:22:33:44:55 REACHABLE\n", {"usb0"}))
+
 
 class Config(unittest.TestCase):
     def ns(self, **kw):

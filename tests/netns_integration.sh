@@ -213,6 +213,7 @@ passes=$(wc -l < "$SHIM/passes")
 echo "daemon passes over 20s with a silent client: $passes"
 has_route 2 || stop_and_fail "silent client lost its route"
 has_route 1 || stop_and_fail "active client lost its route"
+[ "$passes" -le 3 ] || stop_and_fail "a silent client keeps triggering passes"
 kill -TERM "$PID"
 wait "$PID" || fail "daemon exited non-zero on SIGTERM"
 rm -r "$SHIM"

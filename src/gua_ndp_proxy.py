@@ -805,11 +805,12 @@ def relevant_events(chunk: bytes, watched: Set[str]) -> bool:
 
     Chatter on the uplink and on unrelated interfaces is constant; reacting
     to it would run a pass, and ping every downstream device, every
-    MIN_RECONCILE_GAP seconds.
+    MIN_RECONCILE_GAP seconds. So would failed lookups of a silent device:
+    they are the outcome of our own pings.
     """
     for line in chunk.decode("utf-8", "replace").splitlines():
         parts = line.split()
-        if "dev" in parts:
+        if "dev" in parts and parts[-1] not in BAD_NEIGH_STATES:
             idx = parts.index("dev") + 1
             if idx < len(parts) and parts[idx] in watched:
                 return True

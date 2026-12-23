@@ -31,3 +31,4 @@ All notable changes are documented here. The format follows
 - A quiet or rebooting device on a shared bridge lost its route as soon as
   another client on the bridge was active. Every address is now kept for 30
   minutes after the device last answered.
+- A silent device no longer triggers a pass every few seconds.
