@@ -128,7 +128,7 @@ test(
   sh,
   args: [files('tests/netns_integration.sh')],
   env: test_env,
-  timeout: 120,
+  timeout: 240,
 )
 test(
   'install-config',

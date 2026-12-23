@@ -168,4 +168,53 @@ ip -6 route show table main proto 76 | grep -q "^$E2E_GUA dev dn1" \
 ip netns exec lan ping -6 -c 1 -W 2 "$E2E_GUA" >/dev/null \
     || fail "LAN host cannot reach the proxied device"
 
+echo "== shared bridge: a silent client keeps its route while another is active"
+# The Bluetooth PAN case: the client stops answering but its bridge port stays,
+# as when a device reboots. The active client must not hide the silent one.
+ip link add br1 type bridge
+ip link set br1 up
+for n in 1 2; do
+    ip netns add "pan$n"
+    ip link add "bp$n" type veth peer name eth0 netns "pan$n"
+    ip link set "bp$n" master br1 up
+    ip netns exec "pan$n" ip link set eth0 address "00:00:5e:00:53:2$n"
+    ip netns exec "pan$n" ip link set eth0 up
+done
+# Counts passes: each one pings ff02::1 once on the only downstream link.
+SHIM=$(mktemp -d)
+{
+    echo '#!/bin/sh'
+    echo "case \"\$*\" in *ff02::1) echo pass >> '$SHIM/passes' ;; esac"
+    echo "exec '$(command -v ping)' \"\$@\""
+} > "$SHIM/ping"
+chmod +x "$SHIM/ping"
+PATH="$SHIM:$PATH" python3 "$DAEMON" --uplink up1 --downstream br1 \
+    --no-gadget-discovery &
+PID=$!
+stop_and_fail() { kill "$PID"; rm -r "$SHIM"; fail "$*"; }
+has_route() {
+    ip -6 route show table main proto 76 \
+        | grep -q "^2001:db8:1234:5679:200:5eff:fe00:532$1 dev br1"
+}
+n=0
+until has_route 1 && has_route 2; do
+    n=$((n + 1)); [ $n -le 40 ] || stop_and_fail "bridge clients never got routes"
+    sleep 1
+done
+ip netns exec pan2 ip link set eth0 down
+n=0
+until ip -6 neigh show dev br1 | grep "^fe80::200:5eff:fe00:5322 " | grep -Eq "FAILED|INCOMPLETE"; do
+    n=$((n + 1)); [ $n -le 60 ] || stop_and_fail "silent client never became unreachable"
+    sleep 1
+done
+: > "$SHIM/passes"
+sleep 20
+passes=$(wc -l < "$SHIM/passes")
+echo "daemon passes over 20s with a silent client: $passes"
+has_route 2 || stop_and_fail "silent client lost its route"
+has_route 1 || stop_and_fail "active client lost its route"
+kill -TERM "$PID"
+wait "$PID" || fail "daemon exited non-zero on SIGTERM"
+rm -r "$SHIM"
+
 echo "PASS"

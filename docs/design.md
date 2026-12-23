@@ -47,9 +47,12 @@ address. The obvious options do not fit:
 - **Idle links.** The kernel can garbage-collect the neighbor entry for a
   quiet link entirely, which would drop the proxy even though the device's
   address is still valid. Each pass pings the link-local address of every
-  proxied device, and the daemon remembers the last addresses it saw on a link
-  until the link goes away. Remembered addresses are checked again on every
-  pass and dropped if they leave the prefix or another host claims them.
+  proxied device, and the daemon remembers each address for 30 minutes after it
+  last saw it, or until the link goes away. That also carries a device through
+  a reboot. Remembered addresses are checked again on every pass and dropped
+  if they leave the prefix or another host claims them, and they give way to
+  devices that are answering: on another link (the device moved) or when the
+  link is at its address cap.
 - **Reconnects.** A fresh interface starts with an empty neighbor table and
   nothing guarantees the device speaks first, so each pass also pings
   `ff02::1` on every downstream link.
@@ -57,7 +60,8 @@ address. The obvious options do not fit:
   the uplink and on interfaces that are not downstream links are ignored,
   and reconciles are at least two seconds apart, so it does not feed itself.
 - **Bridges.** A bridge outlives its clients, so a bridge only counts as
-  present while it has member ports.
+  present while it has member ports. A client that leaves while others stay
+  attached keeps its route until its address expires.
 
 ## Scope of changes
 

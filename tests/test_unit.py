@@ -371,6 +371,59 @@ class Reconcile(unittest.TestCase):
         self.assertNotIn(str(GUA), self.ip.routes)
         self.assertNotIn(str(GUA), self.ip.proxy)
 
+    def two_clients(self):
+        """Both on one bridge, then only the second still answers."""
+        self.now = 1000.0
+        clock = mock.patch.object(g.time, "monotonic", lambda: self.now)
+        clock.start()
+        self.addCleanup(clock.stop)
+        other = "fe80::200:5eff:fe00:5302 dev dn0 lladdr 00:00:5e:00:53:02 REACHABLE"
+        self.device_present()
+        self.ip.neigh["dn0"].append(other)
+        self.proxy.reconcile()
+        self.assertEqual(len(self.ip.routes), 2)
+        self.ip.neigh["dn0"] = [f"{LL} dev dn0 FAILED", other]
+
+    def test_active_client_does_not_hide_a_quiet_one(self):
+        self.two_clients()
+        for _ in range(4):
+            self.now += 30
+            self.proxy.reconcile()
+        self.assertEqual(self.ip.routes.get(str(GUA)), "dn0")
+        self.assertIn(str(GUA), self.ip.proxy)
+
+    def test_quiet_client_expires(self):
+        self.two_clients()
+        self.now += g.REMEMBER_FOR - 1
+        self.proxy.reconcile()
+        self.assertIn(str(GUA), self.ip.routes)
+        self.now += 1
+        self.proxy.reconcile()
+        self.assertNotIn(str(GUA), self.ip.routes)
+        self.assertNotIn(str(GUA), self.ip.proxy)
+        self.assertEqual(len(self.ip.routes), 1)
+
+    def test_quiet_client_does_not_use_up_the_limit(self):
+        self.proxy.cfg.max_per_interface = 2
+        self.two_clients()
+        self.ip.neigh["dn0"].append(
+            "fe80::200:5eff:fe00:5303 dev dn0 lladdr 00:00:5e:00:53:03 REACHABLE")
+        with self.assertLogs(g.log, "WARNING"):
+            self.proxy.reconcile()
+        self.assertEqual(set(self.ip.routes), {
+            "2001:db8:1234:5678:200:5eff:fe00:5302",
+            "2001:db8:1234:5678:200:5eff:fe00:5303"})
+
+    def test_device_that_moved_is_not_held_by_its_old_link(self):
+        self.device_present()
+        self.proxy.reconcile()
+        self.proxy.cfg.downstream = ("a0", "dn0")
+        self.ip.neigh["a0"], self.ip.neigh["dn0"] = [
+            f"{LL} dev a0 lladdr 00:00:5e:00:53:01 REACHABLE"], []
+        self.proxy.reconcile()
+        self.assertEqual(self.ip.routes, {str(GUA): "a0"})
+        self.assertEqual(self.proxy.last_known["dn0"], {})
+
     def test_failed_query_skips_the_pass(self):
         # fe80::2 derives to the gateway's own uplink address.
         self.ip.neigh["dn0"] = ["fe80::2 dev dn0 lladdr 00:00:5e:00:53:02 REACHABLE"]

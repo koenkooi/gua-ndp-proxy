@@ -23,7 +23,7 @@ $ ip -6 neigh show proxy dev eth0
 | Log says "no IPv6 default route yet" and nothing is proxied | `uplink = auto` found no default route. Usually the uplink has `accept_ra` 1 with forwarding on, so it ignores router advertisements; set it to 2. Or set `uplink` explicitly |
 | Log says the configured prefix does not match the uplink | The upstream prefix changed. Use `prefix = auto` with `advertise = yes` so this is handled for you, or update `prefix` and the advertised `[IPv6Prefix]` blocks |
 | `networkctl reload failed` in the log | The drop-ins are written but not active yet; the daemon retries on each pass. Check that systemd-networkd and D-Bus are running |
-| Address works, then disappears after the device sits idle | Should not happen: each pass pings proxied devices. If it does, check the interval and that `ping` is installed |
+| Address works, then disappears after the device sits idle | Expected once the device has not answered for 30 minutes; it is proxied again when it does. If it happens sooner, check that `ping` is installed and that the link itself did not go away |
 | Nothing is proxied and the log says "offers N addresses, keeping M" | The link claimed more addresses than `max_per_interface`; a device (or something spoofing one) is flooding neighbor entries |
 | An address is skipped silently | It is held by this host, another host already answers for it on the uplink, or another route more specific than the /64 already covers it |
 

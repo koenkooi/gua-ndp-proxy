@@ -25,3 +25,9 @@ All notable changes are documented here. The format follows
 - Optional udev helper giving each USB gadget interface its own private
   subnet.
 - Unit tests, a network-namespace integration test and CI.
+
+### Fixed
+
+- A quiet or rebooting device on a shared bridge lost its route as soon as
+  another client on the bridge was active. Every address is now kept for 30
+  minutes after the device last answered.

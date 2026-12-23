@@ -22,7 +22,7 @@ import subprocess
 import sys
 import threading
 import time
-from typing import Dict, Iterable, List, Optional, Set, Tuple
+from typing import AbstractSet, Dict, Iterable, List, Optional, Set, Tuple
 
 VERSION = "0.1.0"
 
@@ -53,6 +53,11 @@ NETWORK_NAME_RE = re.compile(r"^[A-Za-z0-9_.@:+-]+\.network$")
 # reconcile would trigger the next one.
 MIN_RECONCILE_GAP = 2.0
 DRIFT_WARN_EVERY = 600.0
+
+# How long a silent device keeps its route. A device rebooting over Bluetooth
+# is gone for over a minute, so silence alone must not withdraw the route; but
+# a bridge outlives its clients, so departed ones have to expire.
+REMEMBER_FOR = 1800.0
 
 
 # --- pure helpers (no I/O, unit-tested) -------------------------------------
@@ -231,7 +236,8 @@ def candidate_addresses(neighbors: Iterable[Tuple[ipaddress.IPv6Address, str]],
 def select_addresses(candidates: Iterable[ipaddress.IPv6Address], *,
                      local: Set[str], on_uplink: Set[str], known: Set[str],
                      limit: int,
-                     foreign: Iterable[ipaddress.IPv6Network] = ()
+                     foreign: Iterable[ipaddress.IPv6Network] = (),
+                     quiet: AbstractSet[ipaddress.IPv6Address] = frozenset()
                      ) -> List[ipaddress.IPv6Address]:
     """Drop addresses that must never be proxied, then cap the count.
 
@@ -239,13 +245,14 @@ def select_addresses(candidates: Iterable[ipaddress.IPv6Address], *,
     this host owns, that another host already answers for on the uplink, or
     that someone else's route more specific than the /64 already sends
     elsewhere (our /128 would override or replace it), and cap how many one
-    link may claim (already-known ones win).
+    link may claim (already-known ones win, but `quiet` ones, which are only
+    remembered, never crowd out a device that is answering).
     """
     foreign = list(foreign)
     ok = [a for a in candidates
           if str(a) not in local and str(a) not in on_uplink
           and not any(a in net for net in foreign)]
-    ok.sort(key=lambda a: (str(a) not in known, a))
+    ok.sort(key=lambda a: (a in quiet, str(a) not in known, a))
     if len(ok) > limit:
         log.warning("downstream link offers %d addresses, keeping %d", len(ok), limit)
         ok = ok[:limit]
@@ -491,10 +498,11 @@ def link_present(name: str) -> bool:
 class Proxy:
     def __init__(self, cfg: Config):
         self.cfg = cfg
-        # iface -> addresses last seen there. Bridges the gaps when an idle
-        # link's neighbor entry is garbage-collected; deliberately not
-        # persisted so a restart re-derives everything from the kernel.
-        self.last_known: Dict[str, List[ipaddress.IPv6Address]] = {}
+        # iface -> address -> when it was last seen there. Bridges the gaps
+        # when a quiet device's neighbor entry fails or is garbage-collected;
+        # deliberately not persisted so a restart re-derives everything from
+        # the kernel.
+        self.last_known: Dict[str, Dict[ipaddress.IPv6Address, float]] = {}
         self.owned_proxy: Set[str] = set()
         self.uplink: Optional[str] = cfg.uplink
         self._uplink_checked = False
@@ -699,23 +707,37 @@ class Proxy:
             ["ip", "-6", "neigh", "show", "dev", uplink]))
             if s not in BAD_NEIGH_STATES}
 
+        now = time.monotonic()
         claims: Dict[str, List[str]] = {}
+        quiet_claims: Dict[str, List[str]] = {}
         for iface in links:
             neighbors = parse_neighbors(run(
                 ["ip", "-6", "neigh", "show", "dev", iface]).stdout)
-            candidates = candidate_addresses(neighbors, prefix)
-            if not candidates:
-                # Remembered addresses go through the same refusals as fresh
-                # ones: a LAN host may have claimed one since, or the prefix
-                # may have moved.
-                candidates = {a for a in self.last_known.get(iface, ()) if a in prefix}
+            live = candidate_addresses(neighbors, prefix)
+            # Per address, not per link: on a bridge, one active client must
+            # not make the others look gone. Remembered addresses go through
+            # the same refusals as fresh ones: a LAN host may have claimed one
+            # since, or the prefix may have moved.
+            seen = {a: t for a, t in self.last_known.get(iface, {}).items()
+                    if a in prefix and now - t < REMEMBER_FOR}
+            seen.update((a, now) for a in live)
             chosen = select_addresses(
-                candidates,
+                seen,
                 local=local, on_uplink=on_uplink, known=set(have_routes),
-                limit=self.cfg.max_per_interface, foreign=foreign)
-            self.last_known[iface] = chosen
+                limit=self.cfg.max_per_interface, foreign=foreign,
+                quiet=seen.keys() - live)
+            self.last_known[iface] = {a: seen[a] for a in chosen}
             for addr in chosen:
-                claims.setdefault(str(addr), []).append(iface)
+                target = claims if addr in live else quiet_claims
+                target.setdefault(str(addr), []).append(iface)
+        # A device that moved is live on its new link and only remembered on
+        # the old one, which must not hold on to it.
+        for key, ifaces in quiet_claims.items():
+            if key in claims:
+                for iface in ifaces:
+                    del self.last_known[iface][ipaddress.IPv6Address(key)]
+            else:
+                claims[key] = ifaces
         wanted: Dict[str, str] = {}
         for key, ifaces in claims.items():
             # The link that already has the route keeps it, so a device
