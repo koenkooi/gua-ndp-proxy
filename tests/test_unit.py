@@ -233,6 +233,22 @@ class Events(unittest.TestCase):
             b"fe80::2 dev usb0 FAILED\n"
             b"fe80::3 dev usb0 lladdr 00:11:22:33:44:55 REACHABLE\n", {"usb0"}))
 
+    def test_only_losing_our_own_route_is_relevant(self):
+        route = b"2001:db8::1 dev usb0 proto 76 metric 1024 pref medium\n"
+        for line, expected in (
+                (b"Deleted " + route, True),
+                (route, False),
+                (b"Deleted " + route.replace(b"usb0", b"usb9"), False),
+                (b"Deleted fe80::/64 dev usb0 proto kernel metric 256 pref medium\n",
+                 False)):
+            with self.subTest(line=line):
+                self.assertEqual(g.relevant_events(line, {"usb0"}), expected)
+                self.assertEqual(g.routes_removed(line, {"usb0"}), expected)
+
+    def test_neighbor_event_is_not_a_lost_route(self):
+        self.assertFalse(g.routes_removed(
+            b"Deleted fe80::2 dev usb0 lladdr 00:11:22:33:44:55 STALE\n", {"usb0"}))
+
 
 class Config(unittest.TestCase):
     def ns(self, **kw):

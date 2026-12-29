@@ -35,3 +35,5 @@ All notable changes are documented here. The format follows
 - A device that already knew the gateway's link-layer address could stay
   undiscovered while answering every ping. Devices are now also taken from the
   replies to the multicast ping.
+- A route dropped by a systemd-networkd reload could stay missing until the
+  next full pass, up to `interval` seconds. It is now restored within seconds.

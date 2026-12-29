@@ -836,13 +836,28 @@ class Proxy:
 
 
 def start_monitor() -> subprocess.Popen:
-    return subprocess.Popen(["ip", "-6", "monitor", "neigh"],
+    return subprocess.Popen(["ip", "-6", "monitor", "neigh", "route"],
                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                             bufsize=0)
 
 
+def route_removed(parts: List[str], watched: Set[str]) -> bool:
+    """Whether a split `ip monitor` line reports one of our routes going away."""
+    return (parts[:1] == ["Deleted"]
+            and any(pair == ("proto", ROUTE_PROTO) for pair in zip(parts, parts[1:]))
+            and any(k == "dev" and v in watched for k, v in zip(parts, parts[1:])))
+
+
+def routes_removed(chunk: bytes, watched: Set[str]) -> bool:
+    return any(route_removed(line.split(), watched)
+               for line in chunk.decode("utf-8", "replace").splitlines())
+
+
 def relevant_events(chunk: bytes, watched: Set[str]) -> bool:
-    """Whether a neighbor-event chunk touches a downstream link.
+    """Whether an event chunk calls for a pass.
+
+    Of the route events only the removal of our own routes does: networkd
+    drops routes it does not know when it reconfigures a link.
 
     Chatter on the uplink and on unrelated interfaces is constant; reacting
     to it would run a pass, and ping every downstream device, every
@@ -851,6 +866,10 @@ def relevant_events(chunk: bytes, watched: Set[str]) -> bool:
     """
     for line in chunk.decode("utf-8", "replace").splitlines():
         parts = line.split()
+        if "metric" in parts:  # a route; neighbor lines never have one
+            if route_removed(parts, watched):
+                return True
+            continue
         if "dev" in parts and parts[-1] not in BAD_NEIGH_STATES:
             idx = parts.index("dev") + 1
             if idx < len(parts) and parts[idx] in watched:
@@ -887,10 +906,16 @@ def monitor_loop(proxy: Proxy, stop: threading.Event) -> None:
             except Exception:
                 log.exception("reconcile failed")
             last = time.monotonic()
-            pending = False
+            # Our own pings caused most of what queued up meanwhile, but a
+            # route lost during the pass must not wait for the next interval.
+            # Our own removals cost one extra pass, which then finds nothing.
+            queued = b""
             while select.select([mon.stdout], [], [], 0)[0]:
-                if not os.read(mon.stdout.fileno(), 65536):
+                chunk = os.read(mon.stdout.fileno(), 65536)
+                if not chunk:
                     break
+                queued += chunk
+            pending = routes_removed(queued, set(proxy.present_links()))
     finally:
         mon.terminate()
         try:

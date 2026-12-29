@@ -59,6 +59,9 @@ address. The obvious options do not fit:
   well as from the neighbor table. The table alone is not enough: a device that
   already has the gateway's link-layer address, for example from its router
   advertisement, answers without soliciting it and leaves no entry behind.
+- **Lost routes.** systemd-networkd drops routes it does not know when it
+  reconfigures a link. The daemon watches for the removal of its own routes and
+  puts them back at once instead of at the next interval.
 - **Event storms.** The daemon's own pings cause neighbor events. Events on
   the uplink and on interfaces that are not downstream links are ignored, as
   are failed lookups, which are the outcome of pinging a silent device,
