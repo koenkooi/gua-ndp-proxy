@@ -9,6 +9,7 @@ each one, installs a /128 host route towards the downstream link and an NDP
 proxy entry on the uplink so the rest of the LAN can reach it.
 """
 import argparse
+import concurrent.futures
 import configparser
 import dataclasses
 import glob
@@ -93,6 +94,25 @@ def parse_neighbors(text: str) -> List[Tuple[ipaddress.IPv6Address, str]]:
             continue
         out.append((addr, parts[-1]))
     return out
+
+
+PING_REPLY_RE = re.compile(r"\b(fe80:[0-9a-f:]*[0-9a-f])(?:%[^\s:]+)?:? .*\bttl=")
+
+
+def parse_ping_replies(text: str) -> Set[ipaddress.IPv6Address]:
+    """Link-local addresses that answered, from `ping -n` output.
+
+    Only reply lines carry a ttl; error lines name this host as the sender.
+    """
+    found = set()
+    for line in text.splitlines():
+        match = PING_REPLY_RE.search(line)
+        if match:
+            try:
+                found.add(ipaddress.IPv6Address(match.group(1)))
+            except ValueError:
+                continue
+    return found
 
 
 def parse_proxy_entries(text: str) -> Set[str]:
@@ -523,6 +543,24 @@ class Proxy:
     def _ping(self, target: str, iface: str) -> None:
         run(["ping", "-6", "-c", "1", "-W", "1", "-I", iface, target])
 
+    def _discover(self, links: List[str]) -> Dict[str, Set[ipaddress.IPv6Address]]:
+        """Who answers a multicast ping on each link.
+
+        This host answers its own multicast ping, and ping stops at the first
+        reply to the last request, so a single request would end before any
+        device has answered. The second one leaves them a second; the links
+        are probed together so that second is not paid per link.
+        """
+        def probe(iface: str) -> Set[ipaddress.IPv6Address]:
+            return parse_ping_replies(run(
+                ["ping", "-6", "-n", "-c", "2", "-W", "1", "-I", iface,
+                 "ff02::1"]).stdout)
+
+        if not links:
+            return {}
+        with concurrent.futures.ThreadPoolExecutor(max_workers=16) as pool:
+            return dict(zip(links, pool.map(probe, links)))
+
     def resolve_uplink(self) -> Optional[str]:
         """The configured uplink, or the interface carrying the default route.
 
@@ -700,8 +738,7 @@ class Proxy:
                 self._ping(str(link_local_for(ipaddress.IPv6Address(addr))), iface)
 
         links = self.present_links()
-        for iface in links:
-            self._ping("ff02::1", iface)
+        replies = self._discover(links)
 
         on_uplink = {str(a) for a, s in parse_neighbors(query(
             ["ip", "-6", "neigh", "show", "dev", uplink]))
@@ -713,6 +750,10 @@ class Proxy:
         for iface in links:
             neighbors = parse_neighbors(run(
                 ["ip", "-6", "neigh", "show", "dev", iface]).stdout)
+            # A device that already knows our link-layer address answers
+            # without soliciting it, so it never enters the neighbor table.
+            neighbors += [(a, "REPLIED") for a in replies[iface]
+                          if str(a) not in local]
             live = candidate_addresses(neighbors, prefix)
             # Per address, not per link: on a bridge, one active client must
             # not make the others look gone. Remembered addresses go through

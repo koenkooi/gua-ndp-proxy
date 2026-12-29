@@ -168,6 +168,23 @@ ip -6 route show table main proto 76 | grep -q "^$E2E_GUA dev dn1" \
 ip netns exec lan ping -6 -c 1 -W 2 "$E2E_GUA" >/dev/null \
     || fail "LAN host cannot reach the proxied device"
 
+echo "== a device that already knows our link-layer address is found"
+# It answers the multicast ping without soliciting us, so it never enters our
+# neighbor table; the reply is the only sign of it.
+ip -6 route del "$E2E_GUA/128" dev dn1 proto 76
+ip -6 neigh del proxy "$E2E_GUA" dev up1
+ip netns exec dev ip -6 neigh replace "$gw_ll" \
+    lladdr "$(cat /sys/class/net/dn1/address)" dev eth0 nud permanent
+ip -6 neigh flush dev dn1
+[ -z "$(ip -6 neigh show dev dn1)" ] || fail "neighbor table not empty before the test"
+python3 "$DAEMON" --once --uplink up1 --downstream dn1 --no-gadget-discovery
+ip -6 route show table main proto 76 | grep -q "^$E2E_GUA dev dn1" \
+    || fail "device that only answers pings was not found"
+[ "$(ip -6 route show table main proto 76 | wc -l)" = 1 ] \
+    || fail "the gateway's own ping reply was proxied"
+ip netns exec lan ping -6 -c 1 -W 2 "$E2E_GUA" >/dev/null \
+    || fail "LAN host cannot reach the device found by its reply"
+
 echo "== shared bridge: a silent client keeps its route while another is active"
 # The Bluetooth PAN case: the client stops answering but its bridge port stays,
 # as when a device reboots. The active client must not hide the silent one.
@@ -180,7 +197,7 @@ for n in 1 2; do
     ip netns exec "pan$n" ip link set eth0 address "00:00:5e:00:53:2$n"
     ip netns exec "pan$n" ip link set eth0 up
 done
-# Counts passes: each one pings ff02::1 once on the only downstream link.
+# Counts passes: each one runs ping on ff02::1 once for the only downstream link.
 SHIM=$(mktemp -d)
 {
     echo '#!/bin/sh'

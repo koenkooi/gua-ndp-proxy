@@ -34,9 +34,10 @@ from a file you control and never from the network.
 ## Threat model
 
 **Downstream links are trusted to be your own devices.** The daemon derives a
-device's global address from its link-local neighbor entry, and a device
-controls its own link-local address. A malicious or compromised device on a
-downstream link can therefore ask to be proxied at any address in your /64.
+device's global address from its link-local address, as seen in the neighbor
+table and in replies to its multicast ping, and a device controls its own
+link-local address. A malicious or compromised device on a downstream link can
+therefore ask to be proxied at any address in your /64.
 Mitigations built in:
 
 - an address held by the gateway itself is never proxied,

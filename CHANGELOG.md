@@ -32,3 +32,6 @@ All notable changes are documented here. The format follows
   another client on the bridge was active. Every address is now kept for 30
   minutes after the device last answered.
 - A silent device no longer triggers a pass every few seconds.
+- A device that already knew the gateway's link-layer address could stay
+  undiscovered while answering every ping. Devices are now also taken from the
+  replies to the multicast ping.

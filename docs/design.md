@@ -55,7 +55,10 @@ address. The obvious options do not fit:
   link is at its address cap.
 - **Reconnects.** A fresh interface starts with an empty neighbor table and
   nothing guarantees the device speaks first, so each pass also pings
-  `ff02::1` on every downstream link.
+  `ff02::1` on every downstream link and takes the devices from the replies as
+  well as from the neighbor table. The table alone is not enough: a device that
+  already has the gateway's link-layer address, for example from its router
+  advertisement, answers without soliciting it and leaves no entry behind.
 - **Event storms.** The daemon's own pings cause neighbor events. Events on
   the uplink and on interfaces that are not downstream links are ignored, as
   are failed lookups, which are the outcome of pinging a silent device,

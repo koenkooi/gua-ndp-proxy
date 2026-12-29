@@ -45,6 +45,19 @@ class Parsing(unittest.TestCase):
             ("fe80::2", "FAILED"),
         ])
 
+    def test_ping_replies(self):
+        text = (
+            "PING ff02::1 (ff02::1) from fe80::1%dn0 dn0: 56 data bytes\n"
+            "64 bytes from fe80::1%dn0: icmp_seq=1 ttl=64 time=0.086 ms\n"
+            "64 bytes from fe80::200:5eff:fe00:5301%dn0: icmp_seq=1 ttl=64 time=1.18 ms (DUP!)\n"
+            "64 bytes from fe80::200:5eff:fe00:5302: icmp_seq=1 ttl=64 time=1.18 ms\n"
+            "From fe80::9%dn0 icmp_seq=2 Destination unreachable: Address unreachable\n"
+            "64 bytes from 2001:db8::5: icmp_seq=2 ttl=64 time=1.18 ms\n"
+            "2 packets transmitted, 2 received, +2 duplicates, 0% packet loss\n")
+        self.assertEqual(g.parse_ping_replies(text), {
+            A("fe80::1"), LL, A("fe80::200:5eff:fe00:5302")})
+        self.assertEqual(g.parse_ping_replies(""), set())
+
     def test_proxy_entries(self):
         text = "2001:db8:1234:5678:200:5eff:fe00:5301 proxy\nnot-an-address proxy\n"
         self.assertEqual(g.parse_proxy_entries(text),
@@ -301,7 +314,9 @@ class FakeIp:
 
     def __init__(self, uplink_addr="2001:db8:1234:5678::2"):
         self.uplink_addr = uplink_addr
+        self.own_ll = "fe80::a"
         self.neigh = {"up0": [], "dn0": [], "a0": []}
+        self.answering = {}
         self.routes = {}
         self.proxy = set()
         self.defaults = ["up0"]
@@ -315,9 +330,14 @@ class FakeIp:
             return subprocess.CompletedProcess(argv, 1, "", "simulated failure")
         out = ""
         if cmd[0] == "ping":
-            pass
+            if cmd[-1] == "ff02::1":
+                iface = cmd[cmd.index("-I") + 1]
+                out = "".join(
+                    f"64 bytes from {a}%{iface}: icmp_seq=1 ttl=64 time=1 ms\n"
+                    for a in [self.own_ll, *self.answering.get(iface, [])])
         elif cmd[:5] == ("ip", "-6", "-o", "addr", "show"):
-            out = f"2: up0    inet6 {self.uplink_addr}/64 scope global\n"
+            out = (f"2: up0    inet6 {self.uplink_addr}/64 scope global\n"
+                   f"3: dn0    inet6 {self.own_ll}/64 scope link\n")
         elif cmd == ("ip", "-6", "route", "show", "default"):
             out = "".join(f"default via fe80::1 dev {d} proto ra metric 1024\n"
                           for d in self.defaults)
@@ -359,6 +379,17 @@ class Reconcile(unittest.TestCase):
         self.proxy.reconcile()
         self.assertEqual(self.ip.routes, {str(GUA): "dn0"})
         self.assertEqual(self.ip.proxy, {str(GUA)})
+
+    def test_device_found_by_its_ping_reply_alone(self):
+        self.ip.answering["dn0"] = [LL]
+        self.proxy.reconcile()
+        self.assertEqual(self.ip.routes, {str(GUA): "dn0"})
+        self.assertEqual(self.ip.proxy, {str(GUA)})
+
+    def test_own_ping_reply_is_not_a_device(self):
+        self.proxy.reconcile()
+        self.assertEqual(self.ip.routes, {})
+        self.assertEqual(self.ip.proxy, set())
 
     def test_remembered_address_dropped_when_lan_host_claims_it(self):
         self.device_present()
